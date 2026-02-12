@@ -26,4 +26,6 @@ MANIFEST
 t5x/
 output.mp3
 output.wav
-
+finetune/data/
+finetune/checkpoints/
+finetune/generated/

@@ -18,6 +18,7 @@
 import os
 import pathlib
 
+import numpy as np
 import tqdm
 
 from .. import asset
@@ -63,10 +64,15 @@ class MagentaRTFinetuner:
   def train(self, train_iter, num_steps, save_ckpt_period=1000):
     self.accuracy = []
     self.loss = []
-    for step in tqdm.tqdm(range(num_steps)):
+    pbar = tqdm.tqdm(range(num_steps))
+    for step in pbar:
       self.interactive_model.train_step_from_batch_iterator(train_iter)
-      self.accuracy.append(self.interactive_model.train_summary['accuracy'])
-      self.loss.append(self.interactive_model.train_summary['loss'])
+      acc = self.interactive_model.train_summary['accuracy']
+      loss = self.interactive_model.train_summary['loss']
+      self.accuracy.append(acc)
+      self.loss.append(loss)
+      if step % 100 == 0:
+        print(f'  Step {step}: loss={loss}, acc={acc}')
       if step % save_ckpt_period == 0:
         self.save_checkpoint()
 
