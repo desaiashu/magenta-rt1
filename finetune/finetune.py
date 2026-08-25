@@ -366,8 +366,10 @@ def _run_generation(mrt, args, label_prefix, dataset_name, training_style=None):
     # Blend with training data's style embedding if available
     style_mix = getattr(args, 'style_mix', 0.0) or 0.0
     if training_style is not None and style_mix > 0:
-        style = (1.0 - style_mix) * style + style_mix * training_style
+        base_style = (1.0 - style_mix) * style + style_mix * training_style
         print(f"Style mix: {style_mix:.0%} training data + {1.0 - style_mix:.0%} prompt")
+    else:
+        base_style = style
 
     num_chunks = int(np.ceil(args.duration / mrt.config.chunk_length))
     num_samples = round(args.duration * mrt.sample_rate)
@@ -382,6 +384,12 @@ def _run_generation(mrt, args, label_prefix, dataset_name, training_style=None):
         gen_kwargs["guidance_weight"] = args.guidance_weight
     if gen_kwargs:
         print(f"Sampling params: {gen_kwargs}")
+
+    # Variation controls
+    style_noise = getattr(args, 'style_noise', 0.0) or 0.0
+    vary_temp = getattr(args, 'vary_temp', 0.0) or 0.0
+    if style_noise > 0 or vary_temp > 0:
+        print(f"Variation: style_noise={style_noise}, vary_temp={vary_temp}")
 
     # Build prompt slug for filename
     text_prompts = [p for p in args.prompt if not pathlib.Path(p).exists()]
@@ -398,12 +406,29 @@ def _run_generation(mrt, args, label_prefix, dataset_name, training_style=None):
             output_path = str(gen_dir / f"{prompt_slug}_{dataset_name}_{timestamp}.wav")
 
         label = f"[{label_prefix}{i+1}/{args.count}] " if args.count > 1 or label_prefix else ""
+
+        # Apply per-clip variations
+        current_style = base_style.copy()
+        current_kwargs = gen_kwargs.copy()
+
+        if style_noise > 0:
+            noise = np.random.normal(0, style_noise, size=current_style.shape)
+            current_style = current_style + noise
+            # Normalize if needed, though typically not strictly required for style embeddings here
+        
+        if vary_temp > 0:
+            base_temp = gen_kwargs.get("temperature", 1.1) 
+            delta = np.random.uniform(-vary_temp, vary_temp)
+            new_temp = max(0.1, base_temp + delta)
+            current_kwargs["temperature"] = new_temp
+            print(f"{label}Temp: {new_temp:.2f}")
+
         print(f"\n{label}Generating {args.duration}s of audio ({num_chunks} chunks)...")
 
         chunks = []
         state = None
         for _ in tqdm.tqdm(range(num_chunks)):
-            chunk, state = mrt.generate_chunk(state=state, style=style, **gen_kwargs)
+            chunk, state = mrt.generate_chunk(state=state, style=current_style, **current_kwargs)
             chunks.append(chunk)
 
         generated = audio.concatenate(chunks)[:num_samples]
@@ -584,6 +609,14 @@ def main():
     gen.add_argument(
         "--control", action="store_true",
         help="Also generate with base model for A/B comparison"
+    )
+    gen.add_argument(
+        "--style-noise", type=float, default=0.0,
+        help="Add Gaussian noise to style embedding for variety (e.g. 0.1)"
+    )
+    gen.add_argument(
+        "--vary-temp", type=float, default=0.0,
+        help="Randomly vary temperature by +/- this amount for each clip (e.g. 0.2)"
     )
 
     args = parser.parse_args()
