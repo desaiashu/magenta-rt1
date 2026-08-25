@@ -1,3 +1,123 @@
+# Magenta RT Studio
+
+> This is a fork of [magenta/magenta-realtime](https://github.com/magenta/magenta-realtime)
+> that adds a fine-tuning workflow (`finetune/`) and a local web UI for driving
+> it (`server/`). The original upstream README follows
+> [below](#magenta-rt-streaming-music-generation).
+
+`server/` is a browser front-end for `finetune/finetune.py`. Instead of
+hand-writing `python finetune.py generate ...` invocations, you pick a
+fine-tuned checkpoint, type a prompt, drag in reference audio, move some
+sliders, and hit generate — then audition the results in-page as they land.
+
+## How it works
+
+There are two processes, started together by `server/start.sh`:
+
+```
+browser ──▶ Vite dev server (:5173) ──/api/*──▶ FastAPI (:9000) ──▶ subprocess
+                React UI                          server/api.py       finetune.py generate
+                                                                            │
+                                                          stdout ◀──────────┘
+                                                            │
+                        rendered live in the UI ◀── SSE ◀────┘
+```
+
+The API is a thin shell around the CLI — it does not import the model. Each
+generation spawns `python finetune.py generate` with the flags built from the
+form, streams that process's stdout back as Server-Sent Events, and scrapes
+`Saved to <path>` lines to learn what was written. Model loading therefore
+happens per request (expect a warm-up delay on each generate), but the server
+stays cheap and never holds TPU/GPU memory between runs.
+
+Everything reads and writes the `finetune/` directories directly, so the UI and
+the CLI stay in sync with no separate database:
+
+| Path | Role |
+|------|------|
+| `finetune/checkpoints/<name>/` | One directory per experiment; populates the experiment dropdown |
+| `finetune/generated/<name>/` | Output `.wav` files, grouped by experiment in the results panel |
+| `finetune/data/uploaded/` | Scratch space for browser uploads, deleted after the run that uses them |
+
+### API endpoints
+
+| Method | Route | Behavior |
+|--------|-------|----------|
+| `GET` | `/api/experiments` | Lists checkpoint directory names |
+| `GET` | `/api/generated` | Lists generated `.wav`s grouped by experiment, newest first |
+| `GET` | `/api/generated/{path}` | Streams a `.wav` (supports range requests, so the player can seek) |
+| `POST` | `/api/upload` | Saves reference audio, de-duplicating colliding filenames |
+| `POST` | `/api/generate` | Runs generation, streaming logs as SSE; 10-minute timeout |
+
+### UI panels
+
+- **Experiment** — choose a fine-tuned checkpoint, or *Base Model* to run the
+  stock weights for A/B comparison.
+- **Audio Samples** — drag-and-drop reference audio; uploaded paths are passed
+  to `--prompt` alongside any text.
+- **Prompt** — free text; text and audio prompts can be combined.
+- **Generation Parameters** — see the table below.
+- **Output log** — raw `finetune.py` stdout, live.
+- **Generated Files** — in-page playback of results, refreshed automatically
+  when a run finishes.
+
+### Parameters
+
+Each control maps to a `finetune.py generate` flag:
+
+| Control | Flag | Notes |
+|---------|------|-------|
+| Duration | `--duration` | Seconds of audio to generate |
+| Temperature | `--temperature` | Higher is more random |
+| Top-K | `--topk` | Sampling pool size |
+| Guidance Weight | `--guidance-weight` | Higher tracks the prompt more closely |
+| Style Mix | `--style-mix` | Blend fraction between the prompt style and the checkpoint's mean training-style embedding. `0.0` is prompt only, `1.0` is training data only |
+| Style Noise | `--style-noise` | Std-dev of Gaussian noise added to the style embedding, resampled per clip |
+| Vary Temp | `--vary-temp` | Jitters temperature by ±this amount per clip |
+| Count | `--count` | Clips per run; combine with the two controls above for a varied batch |
+| Model Size | `--tag` | `base` or `large` |
+
+`--style-noise` and `--vary-temp` exist to make `--count > 1` produce a batch of
+genuinely different takes rather than near-duplicates.
+
+## Running it
+
+Requires the `finetune/` workflow to be set up first — see
+[`finetune/README.md`](finetune/README.md).
+
+```sh
+# one-time
+cd server
+npm install
+pip install -r requirements.txt   # fastapi, uvicorn, python-multipart
+
+# every time
+./start.sh
+```
+
+Then open http://localhost:5173.
+
+`start.sh` hardcodes absolute paths to a specific node install, conda env, and
+checkout location — edit the variables at the top to match your machine, or run
+the two processes yourself:
+
+```sh
+python server/api.py            # API on :9000
+cd server && npm run dev        # UI on :5173
+```
+
+### Exposing it beyond localhost
+
+Vite always permits `localhost` and raw IP addresses, so LAN access works out of
+the box. To reach it through a tunnel or a real hostname, add that hostname to
+`server.allowedHosts` in `server/vite.config.ts`.
+
+Note that `api.py` binds `0.0.0.0` with permissive CORS and no authentication,
+and `/api/generate` runs a subprocess on your machine. Only expose it on a
+network you trust, or put it behind an authenticating proxy.
+
+---
+
 # Magenta RT: Streaming music generation!
 
 Magenta RealTime is a Python library for live music audio generation on your
